@@ -10,18 +10,21 @@ It works like towncrier: new chat turns accumulate in a pending buffer, and each
 ## Install and inject
 
 ```bash
-# once per machine: line-level attribution (a Rust binary; see https://usegitai.com)
-curl -sSL https://usegitai.com/install.sh | bash
-
-uv tool install ai-disclose    # or, from a checkout: uv tool install .
-cd my-project                  # a git repo
-ai-disclose init               # tutor mode by default; use --mode assist to allow AI-written code
+uv tool install git+https://github.com/112345brian/ai-disclosure   # once per machine (Windows, macOS, Linux)
+cd my-project                  # any git repo, any language
+ai-disclose init               # tutor mode by default; --mode assist allows AI-written code
 ```
+
+`init` looks at the project (R, Rust, JavaScript/TypeScript, Go, Python, or several) and adjusts: for an R package it lists our files in `.Rbuildignore` so `R CMD build` accepts them. Nothing is added to the project's own build or dependencies. Prefer the towncrier way? `uv add --dev git+https://github.com/112345brian/ai-disclosure` then `uv run ai-disclose init` works too (run `uv init --bare` first in a non-Python project).
+
+For line-level attribution install [git-ai](https://usegitai.com) once per machine; `init` and `status` say whether it is on.
+
+**pre-commit.** If the project has a `.pre-commit-config.yaml` (or you pass `--pre-commit`), `init` declares the three hooks there instead of writing `.git/hooks`. Commit the file; every clone then gets the hooks with a plain `pre-commit install`. The hooks are defined in this repo's `.pre-commit-hooks.yaml`; pin `rev:` to a tag or commit.
 
 `init` injects itself:
 
 - **git hooks** `pre-commit`, `commit-msg`, `post-commit` (wrapped around any hooks you already have)
-- **instructions for every assistant**: a managed block in `CLAUDE.md` and `AGENTS.md` (created if missing), plus `GEMINI.md`, `.github/copilot-instructions.md` or `.cursorrules` if they exist. Your own text is untouched. These files are committed, so the instructions follow every clone.
+- **instructions for every assistant**: the full block in `AGENTS.md` (created if missing; it works across tools), and a one-line `@AGENTS.md` import in `CLAUDE.md`, plus `GEMINI.md`, `.github/copilot-instructions.md` or `.cursorrules` if they exist. Your own text is untouched. These files are committed, so the instructions follow every clone.
 - **Claude Code hooks** in `.claude/settings.local.json`: conversation capture and the tutor-mode guard (skip with `--no-claude`)
 - `.ai-disclosure/` with config and a README for readers
 

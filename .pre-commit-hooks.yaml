@@ -1,0 +1,21 @@
+# Hooks for the pre-commit framework (https://pre-commit.com); see README.
+- id: ai-disclose-pre-commit
+  name: ai-disclose (archive AI chats)
+  entry: ai-disclose hook pre-commit
+  language: python
+  always_run: true
+  pass_filenames: false
+  stages: [pre-commit]
+- id: ai-disclose-commit-msg
+  name: ai-disclose (stamp commit message)
+  entry: ai-disclose hook commit-msg
+  language: python
+  always_run: true
+  stages: [commit-msg]
+- id: ai-disclose-post-commit
+  name: ai-disclose (clear pending)
+  entry: ai-disclose hook post-commit
+  language: python
+  always_run: true
+  pass_filenames: false
+  stages: [post-commit]

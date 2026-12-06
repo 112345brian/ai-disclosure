@@ -20,9 +20,12 @@ from .domain.modes import DEFAULT_MODE, MODES
 
 def cmd_init(a):
     c = wiring.build()
-    r = setup.init_project(c.vcs, c.store, c.clock, c.injector, a.mode, not a.no_claude)
+    r = setup.init_project(c.vcs, c.store, c.clock, c.injector, a.mode, not a.no_claude, a.pre_commit)
     print(f"ai-disclose set up in {c.root}  (mode: {r.mode})")
+    print(f"  project: {', '.join(r.languages) or 'no known language'}")
     print(f"  git hooks: {', '.join(r.git_hooks)}")
+    if r.hook_hint:
+        print(f"  next: {r.hook_hint}")
     if r.agent_hooks:
         print(f"  Claude Code: capture + tutor-mode guard in {r.agent_hooks[0]}")
     print(f"  Instructions for every assistant: {', '.join(r.instruction_files)}")
@@ -156,6 +159,7 @@ def cmd_hook(a):
     c = wiring.build()
     try:
         if a.name == "pre-commit":
+            setup.adapt_to_project(c.vcs, c.injector)
             res = consume.pre_commit(c.vcs, c.store, c.readers, c.clock, c.redact)
             if res:
                 extra = f"; {res.record.redactions} secret(s) redacted" if res.record.redactions else ""
@@ -188,6 +192,8 @@ def build_parser():
     i = s.add_parser("init", help="inject into this git repo")
     i.add_argument("--mode", choices=MODES, default=DEFAULT_MODE,
                    help="tutor: assistants guide and never write code; assist: they may, disclosed")
+    i.add_argument("--pre-commit", action="store_true",
+                   help="declare the hooks in .pre-commit-config.yaml (automatic if the project has one)")
     i.add_argument("--no-claude", action="store_true", help="skip Claude Code hooks")
     i.set_defaults(fn=cmd_init)
     m = s.add_parser("mode", help="show or change the project's mode")

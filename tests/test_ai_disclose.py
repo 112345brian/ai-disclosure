@@ -429,13 +429,15 @@ class TutorMode(Base):
         self.write("GEMINI.md", "gemini notes\n")
         self.ad("init")
         self.assertEqual(self.ad("mode").stdout.strip(), "tutor")
-        for f in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
+        for f in ("AGENTS.md", "GEMINI.md"):
             text = (self.d / f).read_text()
             self.assertIn("DO NOT write", text, f)
             self.assertIn("ai-disclose add", text, f)
         claude = (self.d / "CLAUDE.md").read_text()
         self.assertTrue(claude.startswith("# My project\nuse tabs"))
         self.assertEqual(claude.count("ai-disclose >>>"), 1)
+        self.assertIn("@AGENTS.md", claude)                  # CLAUDE.md only points at AGENTS.md
+        self.assertNotIn("DO NOT write", claude)
         # instructions are committed, so they travel with every clone
         self.commit("first")
         tracked = run(self.d, "git", "ls-files").stdout.split()
@@ -776,3 +778,129 @@ class GitReading(Base):
 
         from ai_disclose.domain.models import CommitInfo
         self.assertEqual(C.pasted_matches(Boom(), Empty(), [CommitInfo("a" * 40, "d", "s", None, (), True)]), {})
+
+
+class ProjectKinds(Base):
+    def test_an_r_package_gets_our_files_ignored_by_r_cmd_build(self):
+        self.write("DESCRIPTION", "Package: x\n")
+        self.write("a.R", "x <- 1\n")
+        out = self.ad("init").stdout
+        self.assertIn("project: R", out)
+        ignore = (self.d / ".Rbuildignore").read_text()
+        self.assertIn("^AGENTS\\.md$", ignore)
+        self.ad("init")
+        self.assertEqual((self.d / ".Rbuildignore").read_text(), ignore)       # not duplicated
+
+    def test_an_r_package_added_after_init_is_adapted_on_the_next_commit(self):
+        self.ad("init")
+        self.write("a.txt", "x\n")
+        self.commit("plain")
+        self.assertFalse((self.d / ".Rbuildignore").exists())
+        self.write("DESCRIPTION", "Package: x\n")
+        self.commit("now an R package")
+        self.assertIn("^AGENTS\\.md$", (self.d / ".Rbuildignore").read_text())
+        tracked = run(self.d, "git", "ls-files").stdout.split()
+        self.assertIn(".Rbuildignore", tracked)                      # part of the same commit
+
+    def test_several_languages_are_all_reported(self):
+        self.write("Cargo.toml", "[package]\n")
+        self.write("package.json", "{}\n")
+        self.assertIn("project: Rust, JavaScript/TypeScript", self.ad("init").stdout)
+
+    def test_a_project_with_nothing_we_know_still_works(self):
+        self.assertIn("no known language", self.ad("init").stdout)
+
+
+class PreCommit(Base):
+    def hook(self, name):
+        return self.d / ".git/hooks" / name
+
+    def test_a_project_that_uses_pre_commit_declares_our_hooks_there_not_in_git_hooks(self):
+        self.write(".pre-commit-config.yaml", "repos:\n  - repo: https://x.test/y\n    rev: v1\n    hooks:\n"
+                                              "      - id: z\n")
+        self.ad("init")
+        cfg = (self.d / ".pre-commit-config.yaml").read_text()
+        for h in ("pre-commit", "commit-msg", "post-commit"):
+            self.assertIn(f"id: ai-disclose-{h}", cfg)
+        self.assertIn("id: z", cfg)                                              # theirs is kept
+        self.assertIn("default_install_hook_types", cfg)
+        self.assertFalse(self.hook("commit-msg").exists())
+        self.ad("init")
+        self.assertEqual((self.d / ".pre-commit-config.yaml").read_text(), cfg)  # idempotent
+
+    def test_the_flag_creates_the_config_and_uninstall_removes_only_ours(self):
+        self.ad("init", "--pre-commit")
+        self.assertIn("repo: https://github.com/", (self.d / ".pre-commit-config.yaml").read_text())
+        self.ad("uninstall")
+        self.assertFalse((self.d / ".pre-commit-config.yaml").exists())
+        self.write(".pre-commit-config.yaml", "repos:\n  - repo: https://x.test/y\n    rev: v1\n    hooks:\n"
+                                              "      - id: z\n")
+        self.ad("init")
+        self.ad("uninstall")
+        self.assertEqual((self.d / ".pre-commit-config.yaml").read_text().count("ai-disclose"), 0)
+        self.assertIn("id: z", (self.d / ".pre-commit-config.yaml").read_text())
+
+    CFG = "repos:\n  - repo: https://x.test/y\n    rev: v1\n    hooks:\n      - id: z\n"
+
+    def test_switching_to_pre_commit_removes_our_plain_git_hooks_so_nothing_runs_twice(self):
+        self.ad("init")
+        self.assertIn("ai_disclose hook commit-msg", self.hook("commit-msg").read_text())
+        self.write(".pre-commit-config.yaml", self.CFG)
+        self.ad("init")
+        self.assertFalse(self.hook("commit-msg").exists())
+        self.assertIn("id: ai-disclose-commit-msg", (self.d / ".pre-commit-config.yaml").read_text())
+
+    def test_the_config_is_staged_whatever_the_hint_says(self):
+        self.write(".pre-commit-config.yaml", self.CFG)
+        out = self.ad("init").stdout
+        self.assertIn("next: run `pre-commit install`", out)
+        self.assertIn(".pre-commit-config.yaml", run(self.d, "git", "diff", "--cached", "--name-only").stdout)
+
+    def test_a_config_that_would_skip_our_hooks_is_refused_not_half_installed(self):
+        self.write(".pre-commit-config.yaml", "default_install_hook_types: [pre-commit]\n" + self.CFG)
+        r = self.ad("init", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("lacks commit-msg, post-commit", r.stderr + r.stdout)
+        self.write(".pre-commit-config.yaml", "repos: []\n")
+        r = self.ad("init", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("inline", r.stderr + r.stdout)
+
+    def test_a_config_that_already_installs_every_hook_type_is_extended(self):
+        self.write(".pre-commit-config.yaml", "default_install_hook_types:\n  - pre-commit\n  - commit-msg\n"
+                                              "  - post-commit\n" + self.CFG)
+        self.ad("init")
+        self.assertIn("id: ai-disclose-post-commit", (self.d / ".pre-commit-config.yaml").read_text())
+
+    def test_the_entry_lands_in_repos_even_when_repos_is_not_the_last_key(self):
+        self.write(".pre-commit-config.yaml", self.CFG + "exclude: '^vendor/'\nfail_fast: true\n")
+        self.ad("init")
+        import yaml
+        cfg = yaml.safe_load((self.d / ".pre-commit-config.yaml").read_text())
+        self.assertEqual(cfg["fail_fast"], True)
+        ours = [r for r in cfg["repos"] if "ai-disclosure" in r["repo"]]
+        self.assertEqual([h["id"] for h in ours[0]["hooks"]],
+                         ["ai-disclose-pre-commit", "ai-disclose-commit-msg", "ai-disclose-post-commit"])
+
+    def test_the_published_hook_definitions_match_what_init_writes(self):
+        import yaml
+        from ai_disclose.adapters.injector import GIT_HOOKS
+        root = Path(__file__).resolve().parent.parent
+        defs = {h["id"]: h for h in yaml.safe_load((root / ".pre-commit-hooks.yaml").read_text())}
+        self.assertEqual(sorted(defs), sorted(f"ai-disclose-{h}" for h in GIT_HOOKS))
+        for h in GIT_HOOKS:
+            self.assertEqual(defs[f"ai-disclose-{h}"]["stages"], [h])
+            self.assertEqual(defs[f"ai-disclose-{h}"]["entry"], f"ai-disclose hook {h}")
+
+    def test_uninstall_undoes_rbuildignore_but_keeps_the_students_own_lines(self):
+        self.write("DESCRIPTION", "Package: x\n")
+        self.write(".Rbuildignore", "^data-raw$\n")
+        self.ad("init")
+        self.assertIn("^AGENTS\\.md$", (self.d / ".Rbuildignore").read_text())
+        self.ad("uninstall")
+        self.assertEqual((self.d / ".Rbuildignore").read_text(), "^data-raw$\n")
+
+    def test_without_pre_commit_the_plain_git_hooks_are_used(self):
+        self.ad("init")
+        self.assertTrue(self.hook("commit-msg").exists())
+        self.assertFalse((self.d / ".pre-commit-config.yaml").exists())

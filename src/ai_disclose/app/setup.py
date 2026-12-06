@@ -12,13 +12,15 @@ from .ports import Clock, ConfigStore, Index, Injector
 @dataclass(frozen=True)
 class InitResult:
     git_hooks: List[str]
+    hook_hint: str
     agent_hooks: List[str]
     instruction_files: List[str]
     mode: str
+    languages: List[str]
 
 
 def init_project(vcs: Index, store: ConfigStore, clock: Clock, injector: Injector, mode: str,
-                 agent_hooks: bool) -> InitResult:
+                 agent_hooks: bool, use_pre_commit: bool = False) -> InitResult:
     mode = modes.parse_mode(mode)
     to_stage = []
     if store.is_set_up():
@@ -26,11 +28,19 @@ def init_project(vcs: Index, store: ConfigStore, clock: Clock, injector: Injecto
         to_stage.append(store.save_config(Config(cfg.since, cfg.created, mode)))
     else:
         to_stage += store.initialize(Config(vcs.head(), clock.now(), mode))
-    hooks = injector.install_git_hooks()
+    hooks = injector.install_git_hooks(use_pre_commit)
+    languages, adapted = injector.detect_languages(), injector.exclude_from_r_build()
     agent = injector.install_agent_hooks() if agent_hooks else []
     files = injector.install_instructions(modes.behaviour(mode))
-    vcs.stage(to_stage + files)
-    return InitResult(hooks, agent, files, mode)
+    vcs.stage(to_stage + files + adapted + hooks.files)
+    return InitResult(hooks.names, hooks.hint, agent, files, mode, languages)
+
+
+def adapt_to_project(vcs: Index, injector: Injector) -> List[str]:
+    """Run on every commit: a language added after `init` (an R package, say) gets what it needs."""
+    changed = injector.exclude_from_r_build()
+    vcs.stage(changed)
+    return changed
 
 
 def set_mode(vcs: Index, store: ConfigStore, injector: Injector, mode: str) -> List[str]:

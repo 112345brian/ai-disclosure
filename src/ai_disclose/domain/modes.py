@@ -3,8 +3,8 @@
 tutor   the assistant teaches and guides; it never writes the student's code
 assist  the assistant may write code, but everything it does is disclosed
 
-The instruction text below is what gets injected into CLAUDE.md / AGENTS.md /
-GEMINI.md / Copilot instructions, or pasted into any chatbot by hand.
+The instruction text below is what gets injected into AGENTS.md (which CLAUDE.md
+imports) / GEMINI.md / Copilot instructions, or pasted into any chatbot by hand.
 """
 from __future__ import annotations
 

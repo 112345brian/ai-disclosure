@@ -6,6 +6,7 @@ the student's working tree.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Protocol, Sequence, Tuple
 
 from ..domain.models import ArchivedFiles, Config, Fragment, FragmentRef, RawCommit, Record, State
@@ -92,10 +93,19 @@ class TranscriptReader(Protocol):
     def fragment_name(self, session: str) -> str: ...
 
 
+@dataclass(frozen=True)
+class HookSetup:
+    names: List[str]            # the hooks now installed
+    files: List[str]            # repo-relative files written, to stage
+    hint: str = ""              # what the student still has to do, if anything
+
+
 class Injector(Protocol):
     """Puts ai-disclose into a project: git hooks, agent hooks, agent instructions."""
 
-    def install_git_hooks(self) -> List[str]: ...
+    def install_git_hooks(self, use_pre_commit: bool = False) -> HookSetup: ...
+    def detect_languages(self) -> List[str]: ...                     # read-only, reported to the student
+    def exclude_from_r_build(self) -> List[str]: ...                 # R packages only; files changed
     def install_agent_hooks(self) -> List[str]: ...
     def install_instructions(self, behaviour: str) -> List[str]: ...   # repo-relative paths touched
     def render_instructions(self, behaviour: str) -> str: ...          # what an assistant is told
