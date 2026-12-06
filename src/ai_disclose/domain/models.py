@@ -3,29 +3,14 @@
 Vocabulary (one meaning per word):
   conversation  a chat that can span many commits; it has a stable id
   fragment      the not-yet-archived tail of a conversation, waiting in the pending buffer
-  record        what ONE commit archived: its slice of each conversation + line influence
-  claim         the student's own statement that the AI influenced a file or line range
+  record        what ONE commit archived: its slice of each conversation
   declaration   what a commit says about AI use (the AI-Assistance / AI-Record trailers)
-  level         how much of the AI's output is in the work: ideas < adapted < verbatim
+Which lines the AI wrote is not ours to decide: git-ai records it at write time (domain/authorship).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
-
-from .errors import DisclosureError
-
-LEVELS = ("ideas", "adapted", "verbatim")
-RANK = {"ideas": 1, "adapted": 2, "verbatim": 3}
-
-AddedLines = Dict[str, List[Tuple[int, str]]]
-
-
-def check_level(level: str) -> str:
-    if level not in LEVELS:
-        raise DisclosureError(f"unknown level '{level}'; choose one of: {', '.join(LEVELS)}")
-    return level
-
+from typing import List, Optional, Tuple
 
 @dataclass(frozen=True)
 class Message:
@@ -42,19 +27,6 @@ class FileWrite:
     tool: str
 
 
-@dataclass(frozen=True)
-class Claim:
-    """The student's own claim that the AI influenced a file or line range."""
-    file: str
-    lines: Optional[Tuple[int, int]]
-    level: str
-
-    def __post_init__(self):
-        check_level(self.level)
-        if self.lines is not None and not (1 <= self.lines[0] <= self.lines[1]):
-            raise DisclosureError(f"bad line range {self.lines[0]}-{self.lines[1]} for {self.file}")
-
-
 @dataclass
 class Fragment:
     """The not-yet-archived tail of one conversation."""
@@ -69,52 +41,10 @@ class Fragment:
     writes: List[FileWrite] = field(default_factory=list)
     reads: List[str] = field(default_factory=list)
     urls: List[str] = field(default_factory=list)
-    claims: List[Claim] = field(default_factory=list)
     note: str = ""
     id: str = ""             # content hash (see identity.py); the conversation id is the identity
     conversation: str = ""   # stable id: the same conversation across many commits
     through_sha: str = ""    # hash of the whole pasted chat (manual source), to verify continuations
-
-
-@dataclass(frozen=True)
-class LineRange:
-    start: int
-    end: int
-    level: str
-    sources: Tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class FileInfluence:
-    path: str
-    added_lines: int
-    ai_lines: Dict[str, int]
-    ranges: Tuple[LineRange, ...]
-    touched_only: bool
-
-
-@dataclass(frozen=True)
-class Totals:
-    added_lines: int = 0
-    verbatim: int = 0
-    adapted: int = 0
-    ideas: int = 0
-
-    @property
-    def ai_lines(self) -> int:
-        return self.verbatim + self.adapted + self.ideas
-
-    def plus(self, other: "Totals") -> "Totals":
-        return Totals(self.added_lines + other.added_lines, self.verbatim + other.verbatim,
-                      self.adapted + other.adapted, self.ideas + other.ideas)
-
-    @staticmethod
-    def of(files: List[FileInfluence]) -> "Totals":
-        t = Totals()
-        for f in files:
-            t = t.plus(Totals(f.added_lines, f.ai_lines.get("verbatim", 0),
-                              f.ai_lines.get("adapted", 0), f.ai_lines.get("ideas", 0)))
-        return t
 
 
 @dataclass(frozen=True)
@@ -155,7 +85,7 @@ class ConversationProgress:
 
 @dataclass
 class Record:
-    """What one commit archived: its slices of conversations and the lines they influenced."""
+    """What one commit archived: its slices of conversations."""
     id: str
     created: str
     base: Optional[str]
@@ -163,19 +93,9 @@ class Record:
     urls: List[str]
     files_read: List[str]
     fragments: List[FragmentRef]
-    files: List[FileInfluence]
-    totals: Totals
+    files_written: List[str]     # files the captured transcripts say the AI wrote
     mode: str
     redactions: int = 0
-
-
-@dataclass(frozen=True)
-class SidecarEntry:
-    record: str
-    added_lines: int
-    ai_lines: Dict[str, int]
-    ranges: Tuple[LineRange, ...]
-    touched_only: bool
 
 
 @dataclass(frozen=True)
@@ -220,23 +140,6 @@ class CommitInfo:
     status: Optional[str]
     ids: Tuple[str, ...]
     in_scope: bool
-
-
-@dataclass(frozen=True)
-class BlameLine:
-    sha: str
-    orig: int
-    line: int
-    file: str
-    text: str
-
-
-@dataclass(frozen=True)
-class AnnotatedLine:
-    line: int
-    text: str
-    level: Optional[str]
-    record: Optional[str]
 
 
 @dataclass(frozen=True)

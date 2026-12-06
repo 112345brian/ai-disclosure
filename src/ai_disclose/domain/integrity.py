@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Callable, Dict, List, Sequence, Set, Tuple
 
 from .declaration import STATUSES, T_RECORD, T_STATUS, USED
-from .models import CommitInfo, Record, SidecarEntry, Totals
+from .models import CommitInfo
 
 
 def check_declarations(commits: Sequence[CommitInfo], committed_ids: Set[str],
@@ -39,15 +39,3 @@ def check_ownership(committed_ids: Set[str], owner: Dict[str, List[str]]) -> Lis
         elif len(owner[rid]) > 1:
             warnings.append(f"record {rid} is declared by several commits: {', '.join(owner[rid])}")
     return warnings
-
-
-def check_sidecars(expected: Dict[str, List[SidecarEntry]],
-                   actual: Dict[str, List[SidecarEntry]]) -> List[str]:
-    return [f"sidecar for {p} does not match the records"
-            for p in sorted(set(expected) | set(actual)) if expected.get(p) != actual.get(p)]
-
-
-def check_totals(record: Record) -> List[str]:
-    """A record's stored totals must equal what its files add up to."""
-    return [] if record.totals == Totals.of(record.files) else [
-        f"record {record.id}: its totals do not match the sum of its files"]

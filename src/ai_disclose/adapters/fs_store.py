@@ -10,7 +10,6 @@
     record.json
     fragments/<n>.json       this commit's slice of each conversation (turns from..to)
     chat-<n>.md              the same, readable
-  files/<path>.json          per-file sidecar: which lines each record influenced
 """
 from __future__ import annotations
 
@@ -18,13 +17,12 @@ import dataclasses
 import json
 import shutil
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import List, Optional, Tuple
 
-from ..app.layout import LAYOUT, ROOT as D
+from ..app.layout import ROOT as D
 from ..domain.errors import DisclosureError
-from ..domain.models import (ArchivedFiles, Building, Claim, Config, FileInfluence, FileWrite,
-                             Fragment, FragmentRef, LineRange, Message, Record, SidecarEntry, State,
-                             Totals)
+from ..domain.models import (ArchivedFiles, Building, Config, FileWrite, Fragment, FragmentRef,
+                             Message, Record, State)
 from .chat_markdown import render_chat
 
 READER_README = """# AI disclosure record
@@ -33,12 +31,14 @@ Managed by [ai-disclose](https://pypi.org/project/ai-disclose/).
 
 - `records/<id>/` is one commit's slice of the AI conversations (`chat-N.md`, turns from..to of each
   conversation; a conversation can span many commits) plus `record.json`: tools, references, and
-  per-file line ranges the AI influenced.
-- `files/<path>.json` is the per-file sidecar: every record that touched that file.
+  the files the AI wrote according to the transcript.
+- Which lines the AI wrote is recorded by [git-ai](https://usegitai.com) at write time, in git notes
+  (`refs/notes/ai`). See it line by line: `git ai blame <file>`. `ai-disclose verify` cross-checks it
+  against these records.
 - Every commit message ends with `AI-Assistance: none|used` and, if used, `AI-Record: <id>`.
 - `config.json` holds the project's mode (`tutor`: assistants guide and never write code;
   `assist`: assistants may write code, which is disclosed).
-- Check it: `ai-disclose verify`. See a file line by line: `ai-disclose blame <file>`.
+- Check it: `ai-disclose verify`.
 - Summary for submission: `ai-disclose report`.
 """
 
@@ -49,14 +49,6 @@ def _dump(obj) -> str:
 
 # ---- codec: domain objects <-> the JSON schema on disk
 
-def _range_to(r: LineRange) -> dict:
-    return {"start": r.start, "end": r.end, "level": r.level, "sources": list(r.sources)}
-
-
-def _range_from(d: dict) -> LineRange:
-    return LineRange(d["start"], d["end"], d["level"], tuple(d.get("sources", [])))
-
-
 def fragment_to_dict(f: Fragment) -> dict:
     return {"id": f.id, "source": f.source, "tool": f.tool, "session": f.session,
             "transcript_path": f.transcript_path, "start_line": f.start_line,
@@ -64,8 +56,6 @@ def fragment_to_dict(f: Fragment) -> dict:
             "messages": [{"role": m.role, "text": m.text, "ts": m.ts} for m in f.messages],
             "writes": [{"file": w.file, "text": w.text, "tool": w.tool} for w in f.writes],
             "reads": list(f.reads), "urls": list(f.urls),
-            "claims": [{"file": d.file, "lines": list(d.lines) if d.lines else None,
-                        "level": d.level} for d in f.claims],
             "note": f.note, "conversation": f.conversation, "through_sha": f.through_sha}
 
 
@@ -77,34 +67,15 @@ def fragment_from_dict(d: dict) -> Fragment:
         messages=[Message(m["role"], m["text"], m.get("ts")) for m in d.get("messages", [])],
         writes=[FileWrite(w["file"], w["text"], w["tool"]) for w in d.get("writes", [])],
         reads=list(d.get("reads", [])), urls=list(d.get("urls", [])),
-        claims=[_claim_from(x) for x in d.get("claims", [])],
         note=d.get("note", ""), id=d.get("id", ""), conversation=d.get("conversation", ""),
         through_sha=d.get("through_sha", ""))
 
 
-def _claim_from(x: dict) -> Claim:
-    try:
-        return Claim(x["file"], tuple(x["lines"]) if x.get("lines") else None, x["level"])
-    except DisclosureError as e:
-        raise ValueError(str(e))
-
-
-def _file_to(f: FileInfluence) -> dict:
-    return {"path": f.path, "added_lines": f.added_lines, "ai_lines": dict(f.ai_lines),
-            "ranges": [_range_to(r) for r in f.ranges], "touched_only": f.touched_only}
-
-
-def _file_from(d: dict) -> FileInfluence:
-    return FileInfluence(d["path"], d["added_lines"], d["ai_lines"],
-                         tuple(_range_from(r) for r in d["ranges"]), d["touched_only"])
-
-
 def record_to_dict(r: Record) -> dict:
-    return {"version": 2, "id": r.id, "created": r.created, "base": r.base, "mode": r.mode,
+    return {"version": 3, "id": r.id, "created": r.created, "base": r.base, "mode": r.mode,
             "tools": list(r.tools), "references": {"urls": list(r.urls), "files_read": list(r.files_read)},
             "fragments": [dataclasses.asdict(f) for f in r.fragments],
-            "files": [_file_to(f) for f in r.files],
-            "totals": dataclasses.asdict(r.totals), "redactions": r.redactions}
+            "files_written": list(r.files_written), "redactions": r.redactions}
 
 
 def record_from_dict(d: dict) -> Record:
@@ -112,18 +83,8 @@ def record_from_dict(d: dict) -> Record:
         id=d["id"], created=d["created"], base=d.get("base"), tools=list(d["tools"]),
         urls=list(d["references"]["urls"]), files_read=list(d["references"]["files_read"]),
         fragments=[FragmentRef(**f) for f in d["fragments"]],
-        files=[_file_from(f) for f in d["files"]], totals=Totals(**d["totals"]),
+        files_written=list(d.get("files_written", [])),
         redactions=d.get("redactions", 0), mode=d["mode"])
-
-
-def _entry_to(e: SidecarEntry) -> dict:
-    return {"record": e.record, "added_lines": e.added_lines, "ai_lines": dict(e.ai_lines),
-            "ranges": [_range_to(r) for r in e.ranges], "touched_only": e.touched_only}
-
-
-def _entry_from(d: dict) -> SidecarEntry:
-    return SidecarEntry(d["record"], d["added_lines"], d["ai_lines"],
-                        tuple(_range_from(r) for r in d["ranges"]), d["touched_only"])
 
 
 class FsStore:
@@ -236,6 +197,20 @@ class FsStore:
         return ArchivedFiles(ref.file, ref.chat, f.read_text(encoding="utf-8"),
                              c.read_text(encoding="utf-8"))
 
+    def read_fragments(self, rid: str) -> List[Fragment]:
+        """The conversation slices a record archived; any that are missing or unreadable are skipped
+        (`verify` reports those through the seal check)."""
+        out = []
+        for ref in self.read_record(rid).fragments:
+            archived = self.read_archived(rid, ref)
+            if archived is None:
+                continue
+            try:
+                out.append(fragment_from_dict(json.loads(archived.fragment_text)))
+            except (ValueError, KeyError, TypeError):
+                continue
+        return out
+
     def write_record(self, record: Record) -> None:
         rdir = self.base / "records" / record.id
         rdir.mkdir(parents=True, exist_ok=True)
@@ -243,29 +218,3 @@ class FsStore:
 
     def delete_record(self, rid: str) -> None:
         shutil.rmtree(self.base / "records" / rid, ignore_errors=True)
-
-    # ---- sidecars
-    def _sc(self, path: str) -> Path:
-        return self.root / LAYOUT.sidecar_file(path)
-
-    def sidecar_paths(self) -> List[str]:
-        d = self.base / "files"
-        if not d.is_dir():
-            return []
-        return sorted(json.loads(p.read_text(encoding="utf-8"))["path"] for p in d.rglob("*.json"))
-
-    def load_sidecar(self, path: str) -> List[SidecarEntry]:
-        p = self._sc(path)
-        if not p.exists():
-            return []
-        return [_entry_from(e) for e in json.loads(p.read_text(encoding="utf-8"))["entries"]]
-
-    def save_sidecar(self, path: str, entries: Sequence[SidecarEntry]) -> None:
-        p = self._sc(path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(_dump({"path": path, "entries": [_entry_to(e) for e in entries]}), encoding="utf-8")
-
-    def delete_sidecar(self, path: str) -> None:
-        p = self._sc(path)
-        if p.exists():
-            p.unlink()

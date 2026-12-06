@@ -25,6 +25,13 @@ def redact_fragment(frag: Fragment, redact_text: Redactor) -> Tuple[Fragment, in
         t, k = redact_text(w.text)
         total += k
         writes.append(FileWrite(w.file, t, w.tool))
+    note, k = redact_text(frag.note)
+    total += k
+    urls = []
+    for u in frag.urls:
+        t, k = redact_text(u)
+        total += k
+        urls.append(t)
     if not total:
         return frag, 0
-    return with_id(dataclasses.replace(frag, messages=msgs, writes=writes)), total
+    return with_id(dataclasses.replace(frag, messages=msgs, writes=writes, note=note, urls=urls)), total

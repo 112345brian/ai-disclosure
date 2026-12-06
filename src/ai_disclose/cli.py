@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import json
 import sys
 from pathlib import Path
@@ -15,7 +14,7 @@ from .app import capture, consume, guard, inspection, setup
 from .app.report import build_report
 from .app.verify import verify_project
 from .domain.errors import DisclosureError
-from .domain.models import LEVELS, Message
+from .domain.models import Message
 from .domain.modes import DEFAULT_MODE, MODES
 
 
@@ -27,6 +26,8 @@ def cmd_init(a):
     if r.agent_hooks:
         print(f"  Claude Code: capture + tutor-mode guard in {r.agent_hooks[0]}")
     print(f"  Instructions for every assistant: {', '.join(r.instruction_files)}")
+    ok, why = c.vcs.attribution_status()
+    print(f"  Line attribution (git-ai): {'on' if ok else 'OFF: ' + why}")
     print("  Other chat tools: save a conversation with `ai-disclose add --tool ChatGPT chat.txt`")
     print("  Just commit as usual. Chats are archived into the commit that follows them.")
 
@@ -59,7 +60,7 @@ def cmd_capture(a):
         c = wiring.build(data.get("cwd") or None)
         capture.capture_from_hook(c.vcs, c.store, c.readers, a.source, tp,
                                   data.get("session_id") or Path(tp).stem)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         print(f"ai-disclose: capture skipped ({e})", file=sys.stderr)
     return 0
 
@@ -73,7 +74,7 @@ def cmd_guard(a):
         if reason:
             print(reason, file=sys.stderr)
             return 2
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         print(f"ai-disclose: guard skipped ({e})", file=sys.stderr)
     return 0
 
@@ -81,17 +82,17 @@ def cmd_guard(a):
 def cmd_add(a):
     c = wiring.build()
     text = ""
-    if a.chat == "-" or (a.chat is None and not sys.stdin.isatty() and not a.file and not a.note):
+    if a.chat == "-" or (a.chat is None and not sys.stdin.isatty() and not a.note):
         text = sys.stdin.read()
     elif a.chat:
         p = Path(a.chat)
         if not p.is_file():
             raise DisclosureError(f"not a file: {a.chat}")
         text = p.read_text(encoding="utf-8", errors="replace")
-    frag = capture.add_manual(c.vcs, c.store, c.clock, c.workspace, a.tool, parse_pasted(text),
-                              a.file or [], a.level, a.note or "", a.conversation)
-    print(f"added to conversation {frag.conversation}: {len(frag.messages)} new message(s), "
-          f"{len(frag.claims)} claim(s). It will be archived with your next commit.")
+    frag = capture.add_manual(c.vcs, c.store, c.clock, a.tool, parse_pasted(text), a.note or "",
+                              a.conversation)
+    print(f"added to conversation {frag.conversation}: {len(frag.messages)} new message(s). "
+          "It will be archived with your next commit.")
 
 
 def _listed(value):
@@ -123,26 +124,8 @@ def cmd_status(a):
     print(f"{len(p.pending)} chat(s) pending for the next commit.  (mode: {p.mode})")
     for f in p.pending:
         print(f"  {f.id}  {f.tool}  {len(f.messages)} msgs, {len(f.writes)} AI file writes")
-    if p.pending:
-        t = p.totals
-        print(f"If you committed what is staged now: {t.verbatim} verbatim, {t.adapted} adapted, "
-              f"{t.ideas} declared lines of {t.added_lines} added.")
-        for fe in p.files:
-            print(f"  {fe.path}: " + (", ".join(f"{r.start}-{r.end} {r.level}" for r in fe.ranges)
-                                      or "touched, no matching lines"))
-
-
-def cmd_blame(a):
-    c = wiring.build()
-    rows = inspection.blame_file(c.vcs, c.store, a.file)
-    if a.json:
-        print(json.dumps([dataclasses.asdict(r) for r in rows], indent=2))
-        return
-    mark = {"verbatim": "V", "adapted": "A", "ideas": "I", None: " "}
-    for r in rows:
-        print(f"{mark[r.level]} {r.line:>4} {r.record or '':<10} | {r.text}")
-    n = sum(1 for r in rows if r.level)
-    print(f"\nV verbatim  A adapted  I idea-level. {n} of {len(rows)} lines carry AI influence.")
+    ok, why = p.attribution
+    print(f"line attribution (git-ai): {'on' if ok else 'OFF: ' + why}")
 
 
 def cmd_verify(a):
@@ -175,11 +158,12 @@ def cmd_hook(a):
         if a.name == "pre-commit":
             res = consume.pre_commit(c.vcs, c.store, c.readers, c.clock, c.redact)
             if res:
-                t = res.record.totals
                 extra = f"; {res.record.redactions} secret(s) redacted" if res.record.redactions else ""
-                print(f"ai-disclose: archived {res.fragments} chat(s) as record {res.record.id}: "
-                      f"{t.verbatim} verbatim, {t.adapted} adapted, {t.ideas} declared-ideas line(s) "
-                      f"of {t.added_lines} added{extra}", file=sys.stderr)
+                print(f"ai-disclose: archived {res.fragments} chat(s) as record {res.record.id}{extra}",
+                      file=sys.stderr)
+                ok, why = c.vcs.attribution_status()
+                if res.record.files_written and not ok:
+                    print(f"ai-disclose: warning: {why}", file=sys.stderr)
         elif a.name == "commit-msg":
             stamp = consume.apply_stamp(c.vcs, c.store, a.args[0])
             if stamp and stamp.overrode_none:
@@ -191,7 +175,7 @@ def cmd_hook(a):
     except DisclosureError as e:
         print(f"ai-disclose: {e}", file=sys.stderr)
         return 1
-    except Exception as e:  # noqa: BLE001  tool bugs must not block a student's commit
+    except Exception as e:  # tool bugs must not block a student's commit
         print(f"ai-disclose: hook {a.name} failed ({e!r}); commit not recorded. "
               "`ai-disclose verify` will flag it.", file=sys.stderr)
         return 0
@@ -214,11 +198,9 @@ def build_parser():
     n.set_defaults(fn=cmd_instructions)
     s.add_parser("uninstall", help="remove hooks and instructions (keeps records)").set_defaults(fn=cmd_uninstall)
     s.add_parser("status", help="pending chats + preview of the next commit").set_defaults(fn=cmd_status)
-    ad = s.add_parser("add", help="add a pasted chat or a declaration")
+    ad = s.add_parser("add", help="add a pasted chat or a note")
     ad.add_argument("chat", nargs="?", help="chat text file, or - for stdin")
     ad.add_argument("--tool", default="unknown", help="e.g. ChatGPT, Copilot, Gemini")
-    ad.add_argument("--file", action="append", help="file[:start-end] the AI influenced (repeatable)")
-    ad.add_argument("--level", choices=LEVELS, default="adapted", help="for --file (default adapted)")
     ad.add_argument("--note")
     ad.add_argument("--conversation", help="name of the conversation, to continue it across commits "
                                           "(default: derived from the chat, so re-pasting a longer copy continues it)")
@@ -228,17 +210,13 @@ def build_parser():
     rc.add_argument("--session", default="main", help="calls with the same session are merged")
     rc.add_argument("--user", help="what the student asked, in their words")
     rc.add_argument("--assistant", help="what you answered or advised")
-    rc.add_argument("--wrote", action="append", help="file[:start-end] you wrote or changed (repeatable)")
+    rc.add_argument("--wrote", action="append", help="file you wrote or changed (repeatable)")
     rc.add_argument("--read", action="append", help="file you read (repeatable)")
     rc.add_argument("--url", action="append", help="reference you pointed to (repeatable)")
     rc.add_argument("--note")
     rc.add_argument("--json", action="store_true", help="also read user/assistant/wrote/read/url/note from stdin JSON")
     rc.set_defaults(fn=cmd_log)
-    b = s.add_parser("blame", help="line-by-line AI influence for a file")
-    b.add_argument("file")
-    b.add_argument("--json", action="store_true")
-    b.set_defaults(fn=cmd_blame)
-    v = s.add_parser("verify", help="check records, sidecars and commit declarations")
+    v = s.add_parser("verify", help="check records, commit declarations and git-ai attribution")
     v.add_argument("--strict", action="store_true")
     v.set_defaults(fn=cmd_verify)
     r = s.add_parser("report", help="markdown disclosure statement")

@@ -10,16 +10,12 @@ class Layout:
     root = ROOT
     root_prefix = ROOT + "/"
     records_prefix = ROOT + "/records"
-    sidecars_prefix = ROOT + "/files"
 
     def record_dir(self, rid: str) -> str:
         return f"{self.records_prefix}/{rid}"
 
     def record_json(self, rid: str) -> str:
         return f"{self.record_dir(rid)}/record.json"
-
-    def sidecar_file(self, path: str) -> str:
-        return f"{self.sidecars_prefix}/{path}.json"
 
     def record_ids_in(self, paths: Iterable[str]) -> Set[str]:
         """The records whose record.json appears among these repo-relative paths."""

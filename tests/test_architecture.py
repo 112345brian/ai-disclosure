@@ -14,11 +14,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 PKG = Path(__file__).resolve().parent.parent / "src" / "ai_disclose"
 NAME = "ai_disclose"
 IO_MODULES = {"subprocess", "shutil", "os", "pathlib", "socket", "sys", "tempfile", "urllib", "http",
               "datetime", "time", "io", "glob"}
+# Third-party code is allowed only where a library does a job we should not hand-roll, and only there.
+THIRD_PARTY = {"adapters/secrets.py": {"detect_secrets"}}
 INNER = {"domain": {"domain"}, "app": {"domain", "app"}, "adapters": {"domain", "app", "adapters"}}
 NO_IO = {"domain", "app"}
 
@@ -53,7 +54,8 @@ def violations(root: Path, layer: str, name: str = NAME):
                 if target not in INNER[layer]:
                     bad.append(where + " (not allowed in this layer)")
             elif target not in sys.stdlib_module_names:
-                bad.append(where + " (third-party)")
+                if target not in THIRD_PARTY.get(f.relative_to(root).as_posix(), ()):
+                    bad.append(where + " (third-party)")
             elif layer in NO_IO and target in IO_MODULES:
                 bad.append(where + " (I/O in an inner layer)")
     return bad
@@ -83,7 +85,7 @@ class DependencyRule(unittest.TestCase):
             for target, _ in imports_of(f, PKG):
                 if target in net:
                     bad.append(f"{f.relative_to(PKG)} imports {target}")
-            for needle in ("API_KEY", "ANTHROPIC", "OPENAI", "os.environ", "getenv"):
+            for needle in ("os.environ", "getenv", "environ["):  # code that reads credentials
                 if needle in text:
                     bad.append(f"{f.relative_to(PKG)} mentions {needle}")
         self.assertEqual(bad, [])
@@ -122,14 +124,15 @@ class SingleImplementations(unittest.TestCase):
         self.assertEqual(self.users(r"\brun_git\("), [])
         self.assertEqual(self.users(r"\[\"git\""), ["adapters/git_vcs.py"])
 
-    def test_secret_patterns_live_only_in_the_secrets_adapter(self):
-        self.assertEqual(self.users(r"AKIA"), ["adapters/secrets.py"])
+    def test_secret_detection_lives_only_in_the_secrets_adapter(self):
+        self.assertEqual(self.users(r"detect_secrets"), ["adapters/secrets.py"])
+        self.assertEqual(self.users(r"PRIVATE KEY"), ["adapters/secrets.py"])
 
 
 class ResultsAreNotDiscarded(unittest.TestCase):
     """Checks that report problems only help if the caller uses what they return."""
-    CHECKS = ("check_seal", "check_totals", "check_declarations", "check_ownership",
-              "check_sidecars", "check_continuity", "check_modes", "decide_stamp")
+    CHECKS = ("check_seal", "check_authorship", "check_pasted", "check_declarations", "check_ownership",
+              "check_continuity", "check_modes", "decide_stamp", "parse_note")
 
     def test_no_caller_throws_a_check_result_away(self):
         bad = []

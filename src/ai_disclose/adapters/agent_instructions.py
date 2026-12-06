@@ -12,9 +12,9 @@ below. It only writes a file in this repository. Calls with the same `--session`
     ai-disclose log --tool "<your name>" --session "<stable id for this chat>" \\
         --user "<what the student asked, in their words>" \\
         --assistant "<what you answered or advised>" \\
-        [--wrote path[:start-end]] [--read path] [--url https://...] [--note "..."]
+        [--wrote path] [--read path] [--url https://...] [--note "..."]
 
-- `--wrote` only applies in assist mode: name every file range you wrote or changed.
+- `--wrote` only applies in assist mode: name every file you wrote or changed.
 - `--url` every source you point the student to.
 - Do not commit on the student's behalf in a way that skips the hooks (`--no-verify`).
 - The student can add a chat from a tool that cannot log itself with `ai-disclose add chat.txt --tool <name>`.

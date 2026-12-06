@@ -18,5 +18,4 @@ def merge_fragment(existing: Optional[Fragment], new: Fragment) -> Fragment:
         writes=existing.writes + new.writes,
         reads=sorted(set(existing.reads) | set(new.reads)),
         urls=sorted(set(existing.urls) | set(new.urls)),
-        claims=existing.claims + new.claims,
         note=note, captured=new.captured))

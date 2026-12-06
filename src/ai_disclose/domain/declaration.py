@@ -22,13 +22,13 @@ STATUSES = (NONE, USED)
 
 def parse_trailers(message: str) -> Dict[str, str]:
     """Trailers from the last paragraph of a message; comment lines ignored."""
-    lines = [l for l in message.splitlines() if not l.startswith("#")]
+    lines = [ln for ln in message.splitlines() if not ln.startswith("#")]
     paras = [p for p in re.split(r"\n\s*\n", "\n".join(lines).strip()) if p.strip()]
     if len(paras) < 2:
         return {}
     out = {}
-    for l in paras[-1].splitlines():
-        m = re.match(r"^([A-Za-z][A-Za-z0-9-]*):\s*(.*)$", l)
+    for ln in paras[-1].splitlines():
+        m = re.match(r"^([A-Za-z][A-Za-z0-9-]*):\s*(.*)$", ln)
         if m:
             out[m.group(1).lower()] = m.group(2).strip()
     return out
@@ -39,7 +39,7 @@ def split_ids(value: Optional[str]) -> List[str]:
 
 
 def has_content(message: str) -> bool:
-    return any(l.strip() and not l.startswith("#") for l in message.splitlines())
+    return any(ln.strip() and not ln.startswith("#") for ln in message.splitlines())
 
 
 def commit_info(raw: RawCommit) -> CommitInfo:

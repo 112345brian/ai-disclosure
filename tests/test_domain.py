@@ -1,69 +1,28 @@
 """Pure unit tests: no git, no filesystem, no subprocess. This is what clean architecture buys."""
-import sys
 import unittest
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from ai_disclose.adapters.pasted_chat import parse_pasted
 from ai_disclose.adapters.secrets import redact_text
-from ai_disclose.domain.filespec import parse_file_spec
-from ai_disclose.domain.seal import check_seal, seal  # noqa: E402
-from ai_disclose.domain import attribution, integrity, modes  # noqa: E402
-from ai_disclose.domain.blame import annotate  # noqa: E402
-from ai_disclose.domain.declaration import decide_stamp, parse_trailers  # noqa: E402
-from ai_disclose.domain.errors import DisclosureError  # noqa: E402
-from ai_disclose.domain.identity import record_id, with_id  # noqa: E402
-from ai_disclose.domain.models import (BlameLine, ArchivedFiles, Claim, CommitInfo, FileInfluence,  # noqa: E402
-                                       FileWrite, Fragment, FragmentRef, LineRange, Message,
-                                       Record, SidecarEntry, Totals)
-from ai_disclose.domain.records import assemble_record, expected_sidecars, slice_refs  # noqa: E402
-from ai_disclose.domain.redaction import redact_fragment  # noqa: E402
-from ai_disclose.domain.fragments import merge_fragment  # noqa: E402
-from ai_disclose.domain.conversations import (check_continuity, continue_conversation,  # noqa: E402
+from ai_disclose.domain.seal import check_seal, seal
+from ai_disclose.domain import integrity, modes
+from ai_disclose.domain.declaration import decide_stamp, parse_trailers
+from ai_disclose.domain.errors import DisclosureError
+from ai_disclose.domain.identity import record_id, with_id
+from ai_disclose.domain.models import (ArchivedFiles, CommitInfo, ConversationProgress, FileWrite, Fragment,
+                                       FragmentRef, Message, Record)
+from ai_disclose.domain.records import assemble_record, slice_refs
+from ai_disclose.domain.redaction import redact_fragment
+from ai_disclose.domain.fragments import merge_fragment
+from ai_disclose.domain.conversations import (check_continuity, continue_conversation,
                                               progress_by_conversation, through_hash)
-from ai_disclose.domain.models import ConversationProgress  # noqa: E402
 
 ARCH = ArchivedFiles("fragments/1.json", "chat-1.md", "{}", "# chat")
-CODE = "def fibonacci(limit):\n    sequence = [0, 1]\n    return sequence\n"
 
 
-def frag(messages=(), writes=(), claims=(), **kw):
+def frag(messages=(), writes=(), **kw):
     return with_id(Fragment(source=kw.get("source", "manual"), tool="T", session=None,
                             transcript_path=None, start_line=0, end_line=0, captured="t",
-                            messages=list(messages), writes=list(writes), claims=list(claims)))
-
-
-class Attribution(unittest.TestCase):
-    def test_verbatim_from_code_block_and_trivial_lines_fold(self):
-        f = frag([Message("assistant", f"here:\n```python\n{CODE}```")])
-        staged = {"a.py": [(1, "# mine"), (2, "def fibonacci(limit):"), (3, "    sequence = [0, 1]"),
-                           (4, "}"), (5, "    return sequence")]}
-        files, totals = attribution.attribute(staged, [f])
-        self.assertEqual([(r.start, r.end, r.level) for r in files[0].ranges], [(2, 5, "verbatim")])
-        self.assertEqual(totals.verbatim, 4)  # the range is 2-5; folded '}' counts with its neighbours
-
-    def test_students_own_words_are_not_evidence(self):
-        f = frag([Message("user", f"```\n{CODE}```")])
-        files, _ = attribution.attribute({"a.py": [(1, "def fibonacci(limit):")]}, [f])
-        self.assertEqual(files, [])
-
-    def test_adapted_when_similar(self):
-        f = frag([Message("assistant", f"```\n{CODE}```")])
-        files, totals = attribution.attribute({"a.py": [(1, "def fibonacci(limits):")]}, [f])
-        self.assertEqual(totals.adapted, 1)
-
-    def test_declaration_range_and_stronger_level_wins(self):
-        f = frag(claims=[Claim("a.py", (2, 3), "ideas")])
-        files, totals = attribution.attribute(
-            {"a.py": [(1, "x = compute_alpha(1)"), (2, "y = compute_beta(2)"), (3, "z = compute_gamma(3)")]}, [f])
-        self.assertEqual([(r.start, r.end, r.level) for r in files[0].ranges], [(2, 3, "ideas")])
-        self.assertEqual(totals.ideas, 2)
-
-    def test_file_the_agent_wrote_but_nothing_survives_is_touched_only(self):
-        f = frag(writes=[FileWrite("a.py", "totally different text here", "Write")])
-        files, _ = attribution.attribute({"a.py": [(1, "something else entirely written by hand")]}, [f])
-        self.assertTrue(files[0].touched_only)
+                            messages=list(messages), writes=list(writes)))
 
 
 class Declarations(unittest.TestCase):
@@ -106,16 +65,11 @@ class Integrity(unittest.TestCase):
         self.assertEqual(integrity.check_ownership({"r1", "r2"}, owner),
                          ["record r2 exists but no in-scope commit declares it"])
 
-    def test_sidecars_must_match(self):
-        e = SidecarEntry("r", 1, {}, (), True)
-        self.assertEqual(integrity.check_sidecars({"a": [e]}, {"a": [e]}), [])
-        self.assertEqual(len(integrity.check_sidecars({"a": [e]}, {})), 1)
-
 
 class Modes(unittest.TestCase):
     def record(self, mode, writes):
         return Record("r1", "t", None, [], [], [], [FragmentRef("f", "T", "claude-code", 1, writes=writes)],
-                      [], Totals(), mode)
+                      [], mode)
 
     def test_tutor_forbids_writing_and_instructs(self):
         self.assertFalse(modes.may_write_code(modes.TUTOR))
@@ -158,7 +112,7 @@ class Conversations(unittest.TestCase):
         f = frag([Message("user", "q"), Message("assistant", "a")])
         f = with_id(Fragment(**{**f.__dict__, "conversation": "c"}))
         refs = slice_refs([f], prog)
-        r = assemble_record("r", [f], refs, [ARCH], [], None, "t", 0, "assist")
+        r = assemble_record("r", [f], refs, [ARCH], None, "t", 0, "assist")
         self.assertEqual((r.fragments[0].from_turn, r.fragments[0].to_turn), (5, 7))
 
     def test_a_longer_repaste_adds_only_the_new_turns(self):
@@ -195,26 +149,40 @@ class Misc(unittest.TestCase):
     def test_record_id_is_order_independent(self):
         self.assertEqual(record_id(["a", "b"]), record_id(["b", "a"]))
 
-    def test_expected_sidecars_follow_records(self):
-        fi = FileInfluence("a.py", 3, {"verbatim": 3}, (LineRange(1, 3, "verbatim", ("f",)),), False)
-        fr = frag()
-        r = assemble_record("r1", [fr], slice_refs([fr], {}), [ARCH], [fi], None, "t", 0, "assist")
-        self.assertEqual(expected_sidecars([r])["a.py"][0].ranges[0].end, 3)
+    def test_a_record_lists_the_files_the_transcript_says_the_ai_wrote(self):
+        fr = frag(writes=[FileWrite("b.R", "x", "Write"), FileWrite("a.R", "y", "Edit"), FileWrite("a.R", "z", "Edit")])
+        r = assemble_record("r1", [fr], slice_refs([fr], {}), [ARCH], None, "t", 0, "assist")
+        self.assertEqual(r.files_written, ["a.R", "b.R"])
+        self.assertEqual(assemble_record("r2", [frag()], slice_refs([frag()], {}), [ARCH], None, "t", 0,
+                                         "assist").files_written, [])
 
-    def test_blame_annotation_uses_the_introducing_commit(self):
-        entry = SidecarEntry("r1", 3, {}, (LineRange(2, 3, "verbatim"),), False)
-        lines = [BlameLine("c1", 1, 1, "a.py", "x"), BlameLine("c1", 2, 2, "a.py", "y"),
-                 BlameLine("c2", 2, 3, "a.py", "z")]
-        out = annotate(lines, {"c1": ["r1"]}, lambda path: [entry])
-        self.assertEqual([l.level for l in out], [None, "verbatim", None])
+    def test_chatgpts_own_copy_paste_and_markdown_exports_are_split_into_turns(self):
+        web = ("You said:\nwrite a median helper in R\nChatGPT said:\nSure:\n"
+               "```r\nmed <- function(x) median(x)\n```\nDone.")
+        md = "# User\nwrite a median helper\n\n## Assistant\nSure\n"
+        bold = "**User:** hi\n\n**Assistant:** hello\n"
+        for text in (web, md, bold):
+            self.assertEqual([m.role for m in parse_pasted(text)], ["user", "assistant"], text)
+        self.assertEqual(parse_pasted(bold)[0].text, "hi")                      # no stray '**'
+        self.assertIn("med <- function(x) median(x)", parse_pasted(web)[1].text)  # code block kept whole
+        self.assertEqual([m.role for m in parse_pasted("You said:\n```\nYou said:\nnot a turn\n```\n")], ["user"])
 
-    def test_pasted_chat_and_file_specs(self):
+    def test_a_heading_inside_an_answer_is_not_a_new_turn(self):
+        text = "You said:\nhow do I log in?\nChatGPT said:\nSteps:\n## Model\nthe User model\n## User\nmore\n"
+        self.assertEqual([m.role for m in parse_pasted(text)], ["user", "assistant"])
+
+    def test_a_note_and_urls_are_redacted_too(self):
+        secret = "sk-" + "a" * 30
+        f = with_id(Fragment(source="manual", tool="T", session=None, transcript_path=None, start_line=0,
+                             end_line=0, captured="t", messages=[], writes=[], note=f"used {secret}",
+                             urls=[f"https://x.test/api?key={secret}"]))
+        g, n = redact_fragment(f, redact_text)
+        self.assertGreaterEqual(n, 2)
+        self.assertNotIn(secret, g.note + "".join(g.urls))
+
+    def test_pasted_chat(self):
         msgs = parse_pasted("You: hi\nChatGPT: hello\n```\nYou: not a turn\n```\n")
         self.assertEqual([m.role for m in msgs], ["user", "assistant"])
-        self.assertEqual(parse_file_spec("a/b.py:3-9"), ("a/b.py", (3, 9)))
-        self.assertEqual(parse_file_spec("a.py"), ("a.py", None))
-        with self.assertRaises(DisclosureError):
-            parse_file_spec("a.py:9-3")
 
 
 if __name__ == "__main__":
@@ -240,25 +208,7 @@ class Sealing(unittest.TestCase):
 
 
 class Validation(unittest.TestCase):
-    def test_claims_validate_at_construction(self):
-        with self.assertRaises(DisclosureError):
-            Claim("a.py", (3, 2), "adapted")
-        with self.assertRaises(DisclosureError):
-            Claim("a.py", None, "bogus")
-
-    def test_filespec_errors_are_disclosure_errors(self):
-        with self.assertRaises(DisclosureError):
-            parse_file_spec("a.py:9-3")
-        self.assertEqual(parse_file_spec("a.py:7"), ("a.py", (7, 7)))
-
     def test_fragment_identity_ignores_volatile_capture_fields(self):
         a = frag([Message("user", "q")])
         b = with_id(Fragment(**{**a.__dict__, "captured": "later", "end_line": 99}))
         self.assertEqual(a.id, b.id)
-
-    def test_tampered_totals_are_flagged(self):
-        fi = FileInfluence("a.py", 3, {"verbatim": 3}, (), False)
-        r = Record("r", "t", None, [], [], [], [], [fi], Totals(99, 0), "assist")
-        self.assertEqual(len(integrity.check_totals(r)), 1)
-        r.totals = Totals.of([fi])
-        self.assertEqual(integrity.check_totals(r), [])

@@ -1,6 +1,6 @@
 """The towncrier-style cycle, driven by git hooks.
 
-  pre_commit    pending chats + the staged diff -> a record, staged into this commit
+  pre_commit    pending chats -> a record, staged into this commit
   apply_stamp   the commit message gets AI-Assistance / AI-Record trailers
   post_commit   the commit exists: delete the archived tail (the conversation itself goes on)
 
@@ -12,12 +12,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, Optional
 
-from ..domain import attribution
 from ..domain.declaration import (T_RECORD, Stamp, decide_stamp, has_content, parse_trailers,
                                   split_ids)
 from ..domain.identity import record_id
 from ..domain.models import Building, Record
-from ..domain.records import assemble_record, entry_for, keep_records, merge_entry, slice_refs
+from ..domain.records import assemble_record, slice_refs
 from ..domain.redaction import redact_fragment
 from .commits import committed_record_ids, conversation_progress
 from .layout import LAYOUT
@@ -37,14 +36,6 @@ def prune_uncommitted(vcs: Vcs, store: Store) -> None:
         if rid not in keep:
             vcs.unstage([LAYOUT.record_dir(rid)])
             store.delete_record(rid)
-    for path in store.sidecar_paths():
-        entries = store.load_sidecar(path)
-        kept = keep_records(entries, keep)
-        if not kept:
-            vcs.unstage([LAYOUT.sidecar_file(path)])
-            store.delete_sidecar(path)
-        elif kept != entries:
-            store.save_sidecar(path, kept)
 
 
 def refresh_from_agents(store: Store, readers: Dict[str, TranscriptReader]) -> None:
@@ -75,17 +66,14 @@ def pre_commit(vcs: Vcs, store: Store, readers: Dict[str, TranscriptReader], clo
         f2, n = redact_fragment(f, redact)
         fragments.append(f2)
         redactions += n
-    files, _ = attribution.attribute(vcs.staged_added_lines(LAYOUT.root_prefix), fragments)
     refs = slice_refs(fragments, conversation_progress(vcs, store))
     # the slice's position is part of its identity: identical text said again later is a new slice
     rid = record_id(f"{f.id}@{r.conversation}:{r.from_turn}" for f, r in zip(fragments, refs))
     archived = [store.archive_slice(rid, i, f, r) for i, (f, r) in enumerate(zip(fragments, refs), 1)]
-    record = assemble_record(rid, fragments, refs, archived, files, vcs.head(), clock.now(),
+    record = assemble_record(rid, fragments, refs, archived, vcs.head(), clock.now(),
                              redactions, store.load_config().mode)
     store.write_record(record)
-    for fi in record.files:
-        store.save_sidecar(fi.path, merge_entry(store.load_sidecar(fi.path), entry_for(fi, rid)))
-    vcs.stage([LAYOUT.record_dir(rid)] + [LAYOUT.sidecar_file(fi.path) for fi in record.files])
+    vcs.stage([LAYOUT.record_dir(rid)])
 
     state.building = Building(rid, tuple(n for n, _ in pending))
     store.save_state(state)

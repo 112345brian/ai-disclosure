@@ -6,8 +6,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SRC = str(Path(__file__).resolve().parent.parent / "src")
-ENV = {**os.environ, "PYTHONPATH": SRC, "GIT_CONFIG_GLOBAL": os.devnull,
+# Throwaway repos need no background maintenance; git 2.5x spends ~0.25s on it after every commit.
+ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull,
+       "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
+       "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0",
        "GIT_AUTHOR_NAME": "Stu", "GIT_AUTHOR_EMAIL": "s@x.test",
        "GIT_COMMITTER_NAME": "Stu", "GIT_COMMITTER_EMAIL": "s@x.test"}
 
@@ -17,6 +19,9 @@ CODE = '''def fibonacci(limit):
         sequence.append(sequence[-1] + sequence[-2])
     return sequence
 '''
+AI_NOTE = ("fib.py\n  s_c9883b05a2487d::t_9f8e7d6c5b4a32 2-6\n---\n"
+           '{"schema_version": "authorship/3.0.0", "sessions": {"s_c9883b05a2487d": '
+           '{"agent_id": {"tool": "claude", "id": "x", "model": "claude-sonnet-5-5"}}}}')
 CHAT = f"You: write me a fibonacci function\nChatGPT: Sure, see https://docs.python.org/3/tutorial/\n```python\n{CODE}```\n"
 
 
@@ -57,6 +62,10 @@ class Base(unittest.TestCase):
     def rids(self):
         d = self.d / ".ai-disclosure/records"
         return sorted(p.name for p in d.iterdir()) if d.exists() else []
+
+    def git_ai_note(self, text, rev="HEAD"):
+        """Stand in for git-ai: it writes this format to refs/notes/ai; we only read it."""
+        run(self.d, "git", "notes", "--ref=ai", "add", "-f", "-m", text, rev)
 
     def pending(self):
         return [p for p in (self.d / ".ai-disclosure/pending").glob("*.json") if p.name != "state.json"]
@@ -111,7 +120,7 @@ class Lifecycle(Base):
         tracked = run(self.d, "git", "show", "--name-only", "--format=", "HEAD").stdout
         self.assertIn(f".ai-disclosure/records/{rid}/record.json", tracked)
         self.assertIn(f".ai-disclosure/records/{rid}/chat-1.md", tracked)
-        self.assertIn(".ai-disclosure/files/fib.py.json", tracked)
+        self.assertNotIn(".ai-disclosure/files", tracked)
         self.assertNotIn("pending", tracked)
         # the next commit starts clean
         self.write("b.txt", "b")
@@ -119,36 +128,101 @@ class Lifecycle(Base):
         self.assertIn("AI-Assistance: none", self.msg())
         self.assertEqual(self.rids(), [rid])
 
-    def test_sidecar_ranges_and_blame_are_line_precise(self):
+    def test_git_ai_notes_flow_into_the_report_and_agree_with_verify(self):
+        self.ad("mode", "assist")
         self.ad("add", "--tool", "ChatGPT", "-", stdin=CHAT)
         self.write("fib.py", "# mine\n" + CODE + "print(fibonacci(100))\n")
         self.commit("add fib")
-        sc = json.loads((self.d / ".ai-disclosure/files/fib.py.json").read_text())
-        r = sc["entries"][0]["ranges"]
-        self.assertEqual([(x["start"], x["end"], x["level"]) for x in r], [(2, 6, "verbatim")])
-        out = self.ad("blame", "fib.py").stdout.splitlines()
-        self.assertTrue(out[0].startswith("  "))        # '# mine' is the student's
-        self.assertTrue(out[1].startswith("V"))
-        self.assertTrue(out[5].startswith("V"))
-        self.assertTrue(out[6].startswith("  "))        # print(...) is the student's
-        # later human edit keeps AI lines attributed to the original record
-        self.write("fib.py", "# mine\n" + CODE + "print(fibonacci(100))\nprint('done')\n")
-        self.commit("more")
-        rows = self.ad("blame", "fib.py").stdout.split("\n\n")[0].splitlines()
-        self.assertEqual([r[0] for r in rows], [" "] + ["V"] * 5 + [" ", " "])
+        self.git_ai_note(AI_NOTE)
+        out = self.ad("report").stdout
+        self.assertIn("git-ai: 5 line(s) written by claude/claude-sonnet-5-5", out)
+        self.assertIn("`fib.py`: lines 2-6", out)
+        self.assertIn("git-ai attributes 5 of those lines to an AI session", out)
+        self.assertEqual(self.ad("verify").returncode, 0)
 
-    def test_adapted_and_declared_levels(self):
+    def test_ai_lines_under_a_none_declaration_fail_verify(self):
+        self.ad("mode", "assist")
+        self.write("fib.py", "# mine\n" + CODE)
+        self.commit("hand written")                   # declared none: no chat was captured
+        self.git_ai_note(AI_NOTE)                     # but git-ai saw an agent write those lines
+        r = self.ad("verify", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("declares no AI use", r.stdout)
+
+    def test_ai_lines_in_tutor_mode_fail_verify_even_when_declared(self):
         self.ad("add", "--tool", "ChatGPT", "-", stdin=CHAT)
-        self.ad("add", "--tool", "Friend-bot", "--file", "notes.py:2-3", "--level", "ideas")
-        edited = CODE.replace("< limit", "<= limit").replace("return sequence", "return sequence[:]")
-        self.write("fib.py", edited)
-        self.write("notes.py", "# header line\nalpha = compute(1)\nbeta = compute(2)\ngamma = 3\n")
+        self.write("fib.py", "# mine\n" + CODE)
+        self.commit("add fib")                        # project is in tutor mode
+        self.git_ai_note(AI_NOTE)
+        r = self.ad("verify", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("tutor mode", r.stdout)
+
+    def test_an_unreadable_note_is_a_warning_not_a_crash(self):
+        self.write("a.txt", "a")
         self.commit("c")
-        fib = json.loads((self.d / ".ai-disclosure/files/fib.py.json").read_text())
-        self.assertIn("adapted", {x["level"] for x in fib["entries"][0]["ranges"]})
-        notes = json.loads((self.d / ".ai-disclosure/files/notes.py.json").read_text())
-        self.assertEqual([(x["start"], x["end"], x["level"]) for x in notes["entries"][0]["ranges"]],
-                         [(2, 3, "ideas")])
+        self.git_ai_note("fib.py\n  s_x::t 0\n---\n{}")
+        r = self.ad("verify")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("unreadable git-ai note", r.stdout)
+        self.assertIn("No git-ai attribution notes exist", self.ad("report").stdout)
+
+    def test_a_chatgpt_web_copy_paste_is_archived_as_turns(self):
+        web = ("You said:\nwrite me a fibonacci function\nChatGPT said:\nSure, see https://docs.python.org/3/\n"
+               f"```python\n{CODE}```\n")
+        self.ad("add", "--tool", "ChatGPT", "-", stdin=web)
+        self.write("a.txt", "a")
+        self.commit("c")
+        rid = self.rids()[0]
+        chat = (self.d / f".ai-disclosure/records/{rid}/chat-1.md").read_text()
+        self.assertIn("**Student:**", chat)
+        self.assertIn("**ChatGPT:**", chat)
+        rec = json.loads((self.d / f".ai-disclosure/records/{rid}/record.json").read_text())
+        self.assertEqual((rec["fragments"][0]["from_turn"], rec["fragments"][0]["to_turn"]), (0, 2))
+        self.assertEqual(rec["references"]["urls"], ["https://docs.python.org/3/"])
+
+    def test_code_pasted_from_a_chatgpt_answer_is_matched_in_the_report(self):
+        self.ad("add", "--tool", "ChatGPT", "-", stdin=CHAT)
+        self.write("fib.py", "# mine\n" + CODE + "print(fibonacci(100))\n")
+        self.commit("add fib")
+        out = self.ad("report").stdout
+        self.assertRegex(out, r"matches code in a pasted chat \(ChatGPT conversation \w+\): `fib.py` lines 2-6")
+        self.assertIn("1 run(s) of 3+ consecutive lines", out)
+        r = self.ad("verify")
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn("repeat code", r.stdout)           # declared used: nothing to warn about
+
+    def test_a_student_who_retypes_the_idea_in_their_own_words_is_not_matched(self):
+        self.ad("add", "--tool", "ChatGPT", "-", stdin=CHAT)
+        self.write("fib.py", "fib <- function(n) {\n  a <- 0\n  b <- 1\n  for (i in seq_len(n)) {\n"
+                   "    t <- a + b\n    a <- b\n    b <- t\n  }\n  a\n}\n")
+        self.commit("my own fib")
+        self.assertNotIn("matches code in a pasted chat", self.ad("report").stdout)
+
+    def test_later_commit_repeating_archived_chat_code_under_none_is_a_warning(self):
+        self.ad("add", "--tool", "ChatGPT", "-", stdin=CHAT)
+        self.write("a.txt", "a")
+        self.commit("chat consumed here")                    # the chat is archived with this commit
+        self.write("later.py", CODE)
+        self.commit("later")                                 # no new chat: declared none
+        self.assertIn("AI-Assistance: none", self.msg())
+        r = self.ad("verify")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("repeat code from a pasted chat but the commit declares no AI use", r.stdout)
+        self.assertEqual(self.ad("verify", "--strict", check=False).returncode, 1)
+
+    def test_a_note_only_declaration_is_archived(self):
+        self.ad("add", "--tool", "Copilot", "--note", "autocomplete suggested the loop in fib.py")
+        self.write("fib.py", CODE)
+        self.commit("c")
+        self.assertIn("AI-Assistance: used", self.msg())
+        chat = (self.d / f".ai-disclosure/records/{self.rids()[0]}/chat-1.md").read_text()
+        self.assertIn("autocomplete suggested the loop", chat)
+
+    def test_add_with_nothing_to_add_is_refused(self):
+        r = self.ad("add", "--tool", "Copilot", check=False, stdin="")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("nothing to add", r.stderr)
 
     def test_false_none_is_corrected(self):
         self.ad("add", "--tool", "ChatGPT", "-", stdin=CHAT)
@@ -208,14 +282,11 @@ class Lifecycle(Base):
         self.ad("hook", "commit-msg", str(f))
         self.assertEqual(f.read_text(), "\n# comment only\n")
 
-    def test_status_previews_attribution(self):
+    def test_status_shows_pending_chats_and_whether_git_ai_is_recording(self):
         self.ad("add", "--tool", "ChatGPT", "-", stdin=CHAT)
-        self.write("fib.py", CODE)
-        run(self.d, "git", "add", "fib.py")
         out = self.ad("status").stdout
         self.assertIn("1 chat(s) pending", out)
-        self.assertIn("5 verbatim", out)
-        self.assertIn("fib.py: 1-5 verbatim", out)
+        self.assertIn("line attribution (git-ai): OFF", out)   # no git-ai trace2 config in the sandbox
 
 
 class ClaudeCode(Base):
@@ -265,7 +336,8 @@ class ClaudeCode(Base):
         rec = json.loads((self.d / f".ai-disclosure/records/{rid1}/record.json").read_text())
         self.assertEqual(rec["references"]["files_read"], ["notes.md"])
         self.assertEqual(rec["references"]["urls"], ["https://example.org/fib"])
-        self.assertEqual(rec["totals"]["verbatim"], 5)
+        self.assertEqual(rec["files_written"], ["fib.py"])
+        self.assertNotIn("matches code in a pasted chat", self.ad("report").stdout)   # git-ai covers these
         # same transcript captured again: the first commit's turns are NOT re-attached
         self.capture()
         self.assertEqual(self.pending(), [])
@@ -279,7 +351,7 @@ class ClaudeCode(Base):
         rec2 = json.loads((self.d / f".ai-disclosure/records/{rid2}/record.json").read_text())
         msgs = json.loads((self.d / f".ai-disclosure/records/{rid2}/fragments/1.json").read_text())["messages"]
         self.assertEqual([m["text"] for m in msgs], ["now add a second function"])
-        self.assertEqual(rec2["files"][0]["ranges"][0]["start"], 6)
+        self.assertEqual(rec2["files_written"], ["fib.py"])
 
     def test_live_transcript_is_refreshed_at_commit_time(self):
         self.transcript(3)
@@ -289,7 +361,9 @@ class ClaudeCode(Base):
         self.commit("agent commit")
         rid = self.rids()[0]
         rec = json.loads((self.d / f".ai-disclosure/records/{rid}/record.json").read_text())
-        self.assertEqual(rec["totals"]["verbatim"], 7)
+        self.assertEqual(rec["files_written"], ["fib.py"])
+        frag = json.loads((self.d / f".ai-disclosure/records/{rid}/fragments/1.json").read_text())
+        self.assertIn("second_function", " ".join(w["text"] for w in frag["writes"]))  # the late edit is in
 
     def test_capture_never_fails_the_agent(self):
         r = self.ad("capture", "claude-code", stdin="not json")
@@ -323,15 +397,6 @@ class Integrity(Base):
         self.assertEqual(r.returncode, 1)
         self.assertIn("modified or deleted archived record file", r.stdout)
 
-    def test_tampered_sidecar_is_caught(self):
-        p = self.d / ".ai-disclosure/files/fib.py.json"
-        sc = json.loads(p.read_text())
-        sc["entries"][0]["ranges"] = []
-        p.write_text(json.dumps(sc))
-        r = self.ad("verify", check=False)
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("sidecar for fib.py", r.stdout)
-
     def test_no_verify_commit_is_flagged(self):
         self.write("c.txt", "c")
         self.commit("sneaky", True, "--no-verify")
@@ -341,8 +406,8 @@ class Integrity(Base):
 
     def test_report(self):
         out = self.ad("report").stdout
-        for s in ("# AI Use Disclosure", "ChatGPT", "`fib.py`: 2-6 (verbatim)",
-                  "https://docs.python.org", "5 verbatim", "Per commit"):
+        for s in ("# AI Use Disclosure", "ChatGPT", "https://docs.python.org", "Per commit",
+                  "No git-ai attribution notes exist"):
             self.assertIn(s, out)
 
 
@@ -471,10 +536,10 @@ class SelfRecording(Base):
         self.ad("init", "--mode", "assist")
         self.assertIn("automatic capture: on", self.ad("status").stdout)
 
-    def test_calls_in_one_session_merge_and_commit_maps_the_written_lines(self):
+    def test_calls_in_one_session_merge_and_the_commit_records_the_written_files(self):
         self.write("fib.py", "# mine\n" + CODE + "print(fibonacci(9))\n")
         self.rec("--user", "write fib", "--assistant", "done, see https://docs.python.org/3/",
-                 "--wrote", "fib.py:2-6", "--read", "notes.md")
+                 "--wrote", "fib.py:2-6", "--read", "notes.md")   # the old path:range form still works
         self.rec("--assistant", "also checked edge cases")
         self.assertEqual(len(self.pending()), 1)
         self.commit("add fib")
@@ -482,15 +547,13 @@ class SelfRecording(Base):
         rec = json.loads((self.d / f".ai-disclosure/records/{rid}/record.json").read_text())
         self.assertEqual(rec["references"]["urls"], ["https://docs.python.org/3/"])
         self.assertEqual(rec["references"]["files_read"], ["notes.md"])
-        self.assertEqual(rec["totals"]["verbatim"], 5)
+        self.assertEqual(rec["files_written"], ["fib.py"])
         frag = json.loads((self.d / f".ai-disclosure/records/{rid}/fragments/1.json").read_text())
         self.assertEqual([m["role"] for m in frag["messages"]], ["user", "assistant", "assistant"])
         self.assertEqual(self.pending(), [])
-        rows = self.ad("blame", "fib.py").stdout.split("\n\n")[0].splitlines()
-        self.assertEqual([r[0] for r in rows], [" "] + ["V"] * 5 + [" "])
 
     def test_bad_input_is_a_clean_error_not_a_traceback(self):
-        for args in (("--wrote", "a.py:9-3"), ("--wrote", "../outside.py"), ("--read", "a.py:0-1")):
+        for args in (("--wrote", "../outside.py"), ("--read", "/etc/hosts")):
             r = self.rec("--user", "q", *args, check=False)
             self.assertEqual(r.returncode, 1, args)
             self.assertIn("ai-disclose:", r.stderr)
@@ -499,21 +562,23 @@ class SelfRecording(Base):
         self.assertEqual(r.returncode, 1)
         self.assertNotIn("Traceback", r.stderr)
 
-    def test_tampered_totals_or_chat_are_caught_by_verify(self):
+    def test_a_tampered_chat_is_caught_by_verify(self):
         self.write("fib.py", CODE)
         self.rec("--user", "q", "--assistant", "a", "--wrote", "fib.py")
         self.commit("fib")
         self.assertEqual(self.ad("verify").returncode, 0)
         rdir = self.d / ".ai-disclosure/records" / self.rids()[0]
-        rec = json.loads((rdir / "record.json").read_text())
-        rec["totals"]["verbatim"] = 0
-        (rdir / "record.json").write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n")
-        r = self.ad("verify", check=False)
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("totals do not match", r.stdout)
-        subprocess.run(["git", "checkout", "--", "."], cwd=self.d, check=True)
         (rdir / "chat-1.md").write_text("edited")
         self.assertIn("does not match its recorded hash", self.ad("verify", check=False).stdout)
+
+    def test_a_transcript_write_that_git_ai_never_saw_is_a_warning(self):
+        self.write("fib.py", CODE)
+        self.rec("--user", "q", "--assistant", "a", "--wrote", "fib.py")
+        self.commit("fib")
+        r = self.ad("verify")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("git-ai has no note for this commit", r.stdout)
+        self.assertEqual(self.ad("verify", "--strict", check=False).returncode, 1)
 
     def test_identical_text_logged_again_in_a_later_commit_is_a_new_record(self):
         self.write("a.txt", "a")
@@ -673,3 +738,41 @@ class ConversationsSpanCommits(Base):
         r = self.ad("verify", check=False)
         self.assertEqual(r.returncode, 1)
         self.assertIn("modified or deleted archived record file", r.stdout)
+
+
+class GitReading(Base):
+    """What the git adapter reads back must match what was committed, whatever the lines look like."""
+
+    def vcs(self):
+        from ai_disclose.adapters.git_vcs import GitVcs
+        return GitVcs(self.d)
+
+    def test_added_lines_keep_content_that_looks_like_diff_syntax(self):
+        self.write("my file.c", "int i;\n++i;\n+++ b/evil\n-- x\n")
+        self.commit("c")
+        sha = run(self.d, "git", "rev-parse", "HEAD").stdout.strip()
+        added = self.vcs().added_lines(".ai-disclosure/")[sha]
+        self.assertEqual(list(added), ["my file.c"])
+        self.assertEqual(added["my file.c"], [(1, "int i;"), (2, "++i;"), (3, "+++ b/evil"), (4, "-- x")])
+
+    def test_a_later_edit_reports_only_its_own_added_lines(self):
+        self.write("a.R", "x <- 1\ny <- 2\nz <- 3\n")
+        self.commit("one")
+        self.write("a.R", "x <- 1\ny <- 22\nz <- 3\nw <- 4\n")
+        self.commit("two")
+        sha = run(self.d, "git", "rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(self.vcs().added_lines(".ai-disclosure/")[sha]["a.R"], [(2, "y <- 22"), (4, "w <- 4")])
+
+    def test_no_pasted_chat_means_history_is_never_diffed(self):
+        from ai_disclose.app import commits as C
+
+        class Boom:
+            def added_lines(self, prefix):
+                raise AssertionError("history was read although no chat was ever pasted")
+
+        class Empty:
+            def record_exists(self, rid):
+                return False
+
+        from ai_disclose.domain.models import CommitInfo
+        self.assertEqual(C.pasted_matches(Boom(), Empty(), [CommitInfo("a" * 40, "d", "s", None, (), True)]), {})
