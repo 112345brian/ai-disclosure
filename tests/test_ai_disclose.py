@@ -515,6 +515,17 @@ class SelfRecording(Base):
         (rdir / "chat-1.md").write_text("edited")
         self.assertIn("does not match its recorded hash", self.ad("verify", check=False).stdout)
 
+    def test_identical_text_logged_again_in_a_later_commit_is_a_new_record(self):
+        self.write("a.txt", "a")
+        self.rec("--session", "s", "--user", "q", "--assistant", "a")
+        self.commit("one")
+        self.write("b.txt", "b")
+        self.rec("--session", "s", "--user", "q", "--assistant", "a")
+        self.commit("two")
+        self.assertEqual(len(self.rids()), 2)
+        r = self.ad("verify", check=False)
+        self.assertEqual(r.returncode, 0, r.stdout)
+
     def test_json_on_stdin_for_multiline_text(self):
         self.rec("--json", stdin=json.dumps({"user": "q\nwith lines", "assistant": "a",
                                               "url": ["https://example.org/x"]}))

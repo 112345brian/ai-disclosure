@@ -76,8 +76,9 @@ def pre_commit(vcs: Vcs, store: Store, readers: Dict[str, TranscriptReader], clo
         fragments.append(f2)
         redactions += n
     files, _ = attribution.attribute(vcs.staged_added_lines(LAYOUT.root_prefix), fragments)
-    rid = record_id(f.id for f in fragments)
     refs = slice_refs(fragments, conversation_progress(vcs, store))
+    # the slice's position is part of its identity: identical text said again later is a new slice
+    rid = record_id(f"{f.id}@{r.conversation}:{r.from_turn}" for f, r in zip(fragments, refs))
     archived = [store.archive_slice(rid, i, f, r) for i, (f, r) in enumerate(zip(fragments, refs), 1)]
     record = assemble_record(rid, fragments, refs, archived, files, vcs.head(), clock.now(),
                              redactions, store.load_config().mode)

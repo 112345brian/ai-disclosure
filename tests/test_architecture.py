@@ -126,6 +126,21 @@ class SingleImplementations(unittest.TestCase):
         self.assertEqual(self.users(r"AKIA"), ["adapters/secrets.py"])
 
 
+class ResultsAreNotDiscarded(unittest.TestCase):
+    """Checks that report problems only help if the caller uses what they return."""
+    CHECKS = ("check_seal", "check_totals", "check_declarations", "check_ownership",
+              "check_sidecars", "check_continuity", "check_modes", "decide_stamp")
+
+    def test_no_caller_throws_a_check_result_away(self):
+        bad = []
+        for f in sorted(PKG.rglob("*.py")):
+            for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+                if (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+                        and getattr(node.value.func, "id", getattr(node.value.func, "attr", "")) in self.CHECKS):
+                    bad.append(f"{f.relative_to(PKG)}:{node.lineno}")
+        self.assertEqual(bad, [])
+
+
 class Instructions(unittest.TestCase):
     def test_every_flag_the_instructions_teach_is_a_real_flag(self):
         from ai_disclose.adapters.agent_instructions import PROTOCOL
